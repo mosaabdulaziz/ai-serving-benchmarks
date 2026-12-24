@@ -1,0 +1,312 @@
+shapes:
+  A:
+    name: A
+    n_images: 1
+    resolution: [768, 432]
+    visual_path: image_url
+    tier: short
+    output_contract: compact
+    max_tokens: 160
+    concurrency_gpu: [1, 4, 8, 16]
+    concurrency_cpu: [1, 2]
+    timeout_s: 30.0
+    request_e2e_s: 2.0
+    sla: {p50: 1.0, p95: 2.0, p99: 4.0}
+    provisional: false
+    schema_key: compact
+
+  B:
+    name: B
+    n_images: 6
+    resolution: [384, 384]
+    visual_path: image_url
+    tier: medium
+    output_contract: arbiter
+    max_tokens: 400
+    concurrency_gpu: [1, 4, 8, 16]
+    concurrency_cpu: [1, 2]
+    timeout_s: 30.0
+    request_e2e_s: 12.0
+    sla: {p50: 4.0, p95: 8.0, p99: 12.0}
+    provisional: false
+    schema_key: arbiter
+
+  C-video:
+    name: C-video
+    n_images: 10
+    resolution: [1280, 720]
+    visual_path: video_url
+    tier: long
+    output_contract: detailed
+    max_tokens: 512
+    concurrency_gpu: [1, 4]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 4.0
+    sla: {p50: 2.0, p95: 4.0, p99: 6.0}
+    provisional: false
+    schema_key: detailed
+
+  C-images:
+    name: C-images
+    n_images: 10
+    resolution: [1280, 720]
+    visual_path: image_url
+    tier: long
+    output_contract: detailed
+    max_tokens: 512
+    concurrency_gpu: [1, 4]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 4.0
+    sla: {p50: 2.0, p95: 4.0, p99: 6.0}
+    provisional: false
+    schema_key: detailed
+
+  D16:
+    name: D16
+    n_images: 16
+    resolution: [1280, 720]
+    visual_path: image_url
+    tier: long
+    output_contract: text
+    max_tokens: 600
+    concurrency_gpu: [1]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 30.0
+    sla: null
+    provisional: false
+    schema_key: null
+
+  D50:
+    name: D50
+    n_images: 50
+    resolution: [1280, 720]
+    visual_path: image_url
+    tier: long
+    output_contract: text
+    max_tokens: 600
+    concurrency_gpu: [1]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 30.0
+    sla: null
+    provisional: false
+    schema_key: null
+
+  # E, F, and G are provisional: reported, not SLO-enforced.
+  E:
+    name: E
+    n_images: 1
+    resolution: [1600, 900]
+    visual_path: image_url
+    tier: medium
+    output_contract: detailed
+    max_tokens: 512
+    concurrency_gpu: [1, 4]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 15.0
+    sla: null
+    provisional: true
+    schema_key: detailed
+
+  F:
+    name: F
+    n_images: 15
+    resolution: [1280, 720]
+    visual_path: image_sequence
+    tier: alert
+    output_contract: text
+    max_tokens: 180
+    concurrency_gpu: [1, 4]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 15.0
+    sla: null
+    provisional: true
+    schema_key: null
+
+  G:
+    name: G
+    n_images: 3
+    resolution: [1280, 720]
+    visual_path: image_sequence
+    tier: medium
+    output_contract: detailed
+    max_tokens: 512
+    concurrency_gpu: [1, 4]
+    concurrency_cpu: [1]
+    timeout_s: 60.0
+    request_e2e_s: 10.0
+    sla: null
+    provisional: true
+    schema_key: detailed
+
+tiers:
+  short:
+    target_tokens: 400
+  medium:
+    target_tokens: 1400
+  long:
+    target_tokens: 4000
+  # Alert descriptions use the short-medium band.
+  alert:
+    target_tokens: 900
+
+scenarios:
+  perimeter_intrusion:
+    key: perimeter_intrusion
+    zone_rule: "No person may enter the perimeter zone outside business hours."
+    alert_type: intrusion
+    detections: [person]
+    chat_question: "Was a person detected inside the perimeter zone outside business hours?"
+
+  crowded_scene:
+    key: crowded_scene
+    zone_rule: "More than ten people gathered in one zone is flagged as a crowded scene."
+    alert_type: crowding
+    detections: [person]
+    chat_question: "How many people are present and is the zone overcrowded?"
+
+  loitering:
+    key: loitering
+    zone_rule: "A person remaining in the entrance zone longer than 30 seconds is loitering."
+    alert_type: loitering
+    detections: [person]
+    chat_question: "Is anyone lingering in the entrance zone beyond the allowed dwell time?"
+
+  tailgating:
+    key: tailgating
+    zone_rule: "Only one badge holder may pass the access door per swipe; a second person following is tailgating."
+    alert_type: tailgating
+    detections: [person]
+    chat_question: "Did more than one person pass through the access door on a single badge swipe?"
+
+  vehicle_in_restricted_zone:
+    key: vehicle_in_restricted_zone
+    zone_rule: "Vehicles are prohibited in the loading bay and pedestrian walkway at all times."
+    alert_type: vehicle_intrusion
+    detections: [vehicle]
+    chat_question: "Is a vehicle present in the restricted loading bay or pedestrian walkway?"
+
+  partially_occluded_person:
+    key: partially_occluded_person
+    zone_rule: "A person whose body is partly hidden by an object or another person must still be reported."
+    alert_type: occlusion
+    detections: [person, occlusion]
+    chat_question: "Is a partially occluded person visible near the restricted boundary?"
+
+  low_light_night_noise:
+    key: low_light_night_noise
+    zone_rule: "After dark, motion near the fence must be verified against low-light noise before alerting."
+    alert_type: low_light_motion
+    detections: [person, motion]
+    chat_question: "Is the motion in the low-light zone a real person or night noise?"
+
+  false_alarm_trigger:
+    key: false_alarm_trigger
+    zone_rule: "Pets, shadows, and moving foliage are benign triggers and must not raise an alarm."
+    alert_type: false_alarm
+    detections: [animal, shadow, foliage]
+    chat_question: "Is the detected motion caused by an animal, shadow, or foliage rather than a person?"
+
+schemas:
+  compact:
+    name: compact_verdict
+    strict: true
+    schema:
+      type: object
+      properties:
+        verdict:
+          type: string
+        person_count:
+          type: integer
+        frame_codes:
+          type: array
+          items:
+            type: string
+      required: [verdict, person_count, frame_codes]
+      additionalProperties: false
+
+  detailed:
+    name: detailed_incident
+    strict: true
+    schema:
+      type: object
+      properties:
+        summary:
+          type: string
+        risk_level:
+          type: string
+          enum: [low, medium, high]
+        frame_codes:
+          type: array
+          items:
+            type: string
+      required: [summary, risk_level, frame_codes]
+      additionalProperties: false
+
+  arbiter:
+    name: arbiter_decision
+    strict: true
+    schema:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum: [confirm, reject]
+        confidence:
+          type: number
+        evidence:
+          type: array
+          items:
+            type: string
+      required: [decision, confidence, evidence]
+      additionalProperties: false
+
+weights:
+  A: 0.30
+  C-video: 0.15
+  C-images: 0.15
+  B: 0.15
+  # "D" is the D-family alias covering D16 and D50.
+  D: 0.10
+  F: 0.05
+  E: 0.05
+  G: 0.05
+
+thresholds:
+  hard_stop:
+    p99_s: 15.0
+    goodput_ratio: 0.85
+    error_rate: 0.02
+  degradation:
+    p95_s: 2.0
+    p50_drift: 0.25
+
+sampling:
+  temperature: 0.15
+  top_p: 0.9
+  top_k: 20
+  repetition_penalty: 1.05
+  reasoning_effort: low
+
+schedules:
+  ramp:
+    gpu: [0.5, 1, 2, 4, 6, 8, 12, 16, 24]
+    cpu: [0.05, 0.1, 0.2, 0.5]
+    tier_mix:
+      short: 0.3
+      medium: 0.5
+      long: 0.2
+  storm:
+    burst_count: 40
+    burst_window_s: 4.0
+  mixed:
+    heavy_shape: C-images
+    heavy_every_s: 10.0
+
+seeds:
+  default: 1234
