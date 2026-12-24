@@ -492,16 +492,32 @@ def _scorecard_section(
     others: list[tuple[dict, str]] = []
     for (engine, model), entry in sorted(engines.items()):
         capacities: dict[str, float] = {}
-        for shape in weights:
-            if shape in entry["ramp"]:
-                capacities[shape] = entry["ramp"][shape]
-            elif shape in entry["loop"]:
-                capacities[shape] = entry["loop"][shape]
-        covered = sum(weights[shape] for shape in capacities)
+        for weight_key in weights:
+            if weight_key in entry["ramp"]:
+                capacities[weight_key] = entry["ramp"][weight_key]
+            elif weight_key in entry["loop"]:
+                capacities[weight_key] = entry["loop"][weight_key]
+            elif weight_key == "D":
+                # Profile weights may use the D family alias while cells are
+                # keyed by the concrete shape (D16/D50); fold them together.
+                d_shapes = [
+                    shape
+                    for shape in {*entry["ramp"], *entry["loop"]}
+                    if shape.startswith("D")
+                ]
+                if d_shapes:
+                    capacities[weight_key] = max(
+                        entry["ramp"].get(shape, entry["loop"].get(shape, 0.0))
+                        for shape in d_shapes
+                    )
+        covered = sum(weights[weight_key] for weight_key in capacities)
         coverage = covered / total_weight if total_weight > 0 else 0.0
         best = max(capacities.values()) if capacities else 0.0
         score = (
-            sum(weights[shape] * (capacity / best) for shape, capacity in capacities.items())
+            sum(
+                weights[weight_key] * (capacity / best)
+                for weight_key, capacity in capacities.items()
+            )
             if best > 0
             else 0.0
         )
