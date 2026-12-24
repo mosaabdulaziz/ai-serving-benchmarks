@@ -34,6 +34,17 @@ def _extract_prompt_text(body: dict) -> str:
     return "\n".join(parts)
 
 
+def _response_schema(body: dict) -> dict | None:
+    fmt = body.get("response_format")
+    if not isinstance(fmt, dict) or fmt.get("type") != "json_schema":
+        return None
+    inner = fmt.get("json_schema")
+    if not isinstance(inner, dict):
+        return None
+    schema = inner.get("schema")
+    return schema if isinstance(schema, dict) else None
+
+
 def _select_recipe(script: MockScript, text: str, index: int) -> dict:
     recipes = script.recipes
     if not recipes:
@@ -49,20 +60,73 @@ def _foreign_code(codes: list[str]) -> str:
     return next(f"{i:03d}" for i in range(1000) if f"{i:03d}" not in codes)
 
 
-def _frame_codes_payload(text: str, mode: str) -> dict:
+def _property_value(name: str, subschema: object) -> object:
+    if not isinstance(subschema, dict):
+        return None
+    enum = subschema.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    kind = subschema.get("type")
+    if kind == "string":
+        return "no_person" if name == "verdict" else "ok"
+    if kind == "integer":
+        return 0
+    if kind == "number":
+        return 0.0
+    if kind == "boolean":
+        return False
+    if kind == "null":
+        return None
+    if kind == "array":
+        items = subschema.get("items")
+        if isinstance(items, dict) and items.get("type") == "string":
+            return ["visible subject"]
+        return []
+    if kind == "object":
+        return {}
+    return None
+
+
+def _schema_fill(schema: dict) -> dict:
+    properties = schema.get("properties")
+    required = schema.get("required")
+    if not isinstance(properties, dict) or not isinstance(required, list):
+        return {}
+    payload: dict = {}
+    for key in required:
+        if isinstance(key, str) and key != "frame_codes" and key in properties:
+            payload[key] = _property_value(key, properties[key])
+    return payload
+
+
+def _frame_codes_payload(text: str, mode: str, schema: dict | None = None) -> dict:
     match = _CODES_RE.search(text)
     codes = match.group(1).split(",") if match else list(_DEFAULT_CODES)
     if mode == "exact":
-        return {"frame_codes": codes}
-    if mode == "drop":
-        return {"frame_codes": codes[:-1]}
-    if mode == "swap":
-        return {"frame_codes": list(reversed(codes))}
-    if mode == "foreign":
-        return {"frame_codes": codes + [_foreign_code(codes)]}
-    if mode == "missing":
-        return {"verdict": "no_person"}
-    raise ValueError(f"unknown frame_codes echo mode: {mode}")
+        frame_codes: list[str] | None = codes
+    elif mode == "drop":
+        frame_codes = codes[:-1]
+    elif mode == "swap":
+        frame_codes = list(reversed(codes))
+    elif mode == "foreign":
+        frame_codes = codes + [_foreign_code(codes)]
+    elif mode == "missing":
+        frame_codes = None
+    else:
+        raise ValueError(f"unknown frame_codes echo mode: {mode}")
+    if schema is None:
+        if frame_codes is None:
+            return {"verdict": "no_person"}
+        return {"frame_codes": frame_codes}
+    payload = _schema_fill(schema)
+    properties = schema.get("properties")
+    if (
+        frame_codes is not None
+        and isinstance(properties, dict)
+        and "frame_codes" in properties
+    ):
+        payload["frame_codes"] = frame_codes
+    return payload
 
 
 def _chunk(model: str, delta: dict, finish_reason: str | None = None) -> dict:
@@ -156,7 +220,8 @@ class _MockHandler(BaseHTTPRequestHandler):
             self.server.requests.append(body)
         text = _extract_prompt_text(body)
         recipe = _select_recipe(self.server.script, text, index)
-        self._respond(recipe, text, body.get("model", "mock"))
+        schema = _response_schema(body)
+        self._respond(recipe, text, body.get("model", "mock"), schema)
 
     def _read_json_body(self) -> dict | None:
         length = int(self.headers.get("Content-Length") or 0)
@@ -167,7 +232,9 @@ class _MockHandler(BaseHTTPRequestHandler):
             return None
         return body if isinstance(body, dict) else None
 
-    def _respond(self, recipe: dict, text: str, model: str) -> None:
+    def _respond(
+        self, recipe: dict, text: str, model: str, schema: dict | None = None
+    ) -> None:
         kind = recipe.get("kind", "stream")
         if kind == "http_503":
             self._send_json(503, {"error": {"message": "service unavailable"}})
@@ -181,7 +248,9 @@ class _MockHandler(BaseHTTPRequestHandler):
         if kind == "invalid_json":
             tokens = [{"content": _INVALID_JSON_TEXT}]
         elif kind == "frame_codes":
-            payload = _frame_codes_payload(text, recipe.get("echo", "exact"))
+            payload = _frame_codes_payload(
+                text, recipe.get("echo", "exact"), schema
+            )
             tokens = [{"content": json.dumps(payload)}]
         elif kind in ("stream", "no_usage", "malformed_chunk"):
             tokens = recipe.get("tokens") or []
