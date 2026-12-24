@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from bench.profile import ShapeSpec, WorkloadProfile
 from bench.textgen import dynamic_suffix, render_system_prompt
-from bench.types import RequestSpec
+from bench.types import RequestSpec, frame_codes_for_request
 
 _SAMPLING_DEFAULTS = {
     "temperature": 0.15,
@@ -161,7 +161,10 @@ def gen_requests(
         )
         scenario_key, scenario = _select_scenario(profile, rng)
         tier_name = _select_tier(profile, selected, rng, tier_mix)
-        expected_codes = next_codes(rng, selected.n_images)
+        request_id = f"r-{index:06d}"
+        expected_codes = frame_codes_for_request(
+            selected.name, request_id, selected.n_images
+        )
         camera, headers = _camera_plan(selected, rng)
         clock = _synthetic_clock(rng)
         suffix = dynamic_suffix(scenario, camera, clock)
@@ -171,7 +174,7 @@ def gen_requests(
         request_seed = rng.randrange(1, 2**31)
         specs.append(
             RequestSpec(
-                request_id=f"r-{index:06d}",
+                request_id=request_id,
                 shape=selected.name,
                 scenario=scenario_key,
                 tier=tier_name,

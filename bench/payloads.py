@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import os
-import random
 import statistics
 import tempfile
 import threading
@@ -16,7 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from bench.profile import ShapeSpec, WorkloadProfile
-from bench.types import PreparedPayload
+from bench.types import PreparedPayload, frame_codes_for_request
 
 _SEGMENTS = {
     "0": "abcdef",
@@ -305,9 +304,7 @@ class PayloadPool:
         return int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
 
     def _codes(self, shape: str, request_id: str, n: int) -> list[str]:
-        key = f"{self.seed}|codes|{shape}|{request_id}".encode()
-        rng = random.Random(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
-        return [f"{value:03d}" for value in rng.sample(range(100, 1000), n)]
+        return frame_codes_for_request(shape, request_id, n)
 
     def _build_payload(
         self, shape: str, spec: ShapeSpec, request_id: str

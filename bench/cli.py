@@ -45,7 +45,13 @@ from bench.textgen import (
     render_system_prompt,
     save_calibration,
 )
-from bench.types import GateOutcome, PreparedPayload, RequestResult, RequestSpec
+from bench.types import (
+    GateOutcome,
+    PreparedPayload,
+    RequestResult,
+    RequestSpec,
+    frame_codes_for_request,
+)
 
 _DEFAULT_PROFILE = "profiles/iris.yaml"
 _DEFAULT_SEED = 1234
@@ -435,10 +441,19 @@ def _apply_timeout(specs: list[RequestSpec], args: argparse.Namespace) -> list[R
 
 
 def _reindex(specs: list[RequestSpec], start: int) -> list[RequestSpec]:
-    return [
-        dataclasses.replace(spec, request_id=f"r-{start + offset:06d}")
-        for offset, spec in enumerate(specs)
-    ]
+    reindexed: list[RequestSpec] = []
+    for offset, spec in enumerate(specs):
+        request_id = f"r-{start + offset:06d}"
+        reindexed.append(
+            dataclasses.replace(
+                spec,
+                request_id=request_id,
+                expected_codes=frame_codes_for_request(
+                    spec.shape, request_id, len(spec.expected_codes)
+                ),
+            )
+        )
+    return reindexed
 
 
 def _make_client(ctx: _RunContext, args: argparse.Namespace) -> StreamClient:
@@ -1019,7 +1034,16 @@ def _mixed_specs(
     for order, (shape, indices) in enumerate(sorted(indices_by_shape.items())):
         generated = gen_requests(ctx.profile, ctx.seed + order, len(indices), shape=shape)
         for index, spec in zip(indices, generated):
-            specs.append(dataclasses.replace(spec, request_id=f"r-{index + 1:06d}"))
+            request_id = f"r-{index + 1:06d}"
+            specs.append(
+                dataclasses.replace(
+                    spec,
+                    request_id=request_id,
+                    expected_codes=frame_codes_for_request(
+                        spec.shape, request_id, len(spec.expected_codes)
+                    ),
+                )
+            )
     return _apply_timeout(specs, args)
 
 

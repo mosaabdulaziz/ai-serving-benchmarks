@@ -1,6 +1,23 @@
-"""Shared DTOs for the benchmark harness."""
+"""Shared DTOs and primitives for the benchmark harness."""
 
+import hashlib
+import random
 from dataclasses import dataclass
+
+
+def frame_codes_for_request(shape: str, request_id: str, n: int) -> list[str]:
+    """Return n unique, numerically-ascending 3-digit codes for a request.
+
+    Codes are keyed on (shape, request_id) alone -- never the generation seed --
+    so the simulator's expected_codes and the payload pool's drawn plate digits
+    stay in sync even when the CLI reassigns request ids per cell.
+    """
+    if n < 0 or n > 1000:
+        raise ValueError(f"cannot draw {n} unique frame codes from 000-999")
+    key = f"{shape}|{request_id}".encode()
+    digest = int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
+    values = sorted(random.Random(digest).sample(range(1000), n))
+    return [f"{value:03d}" for value in values]
 
 
 @dataclass(frozen=True)
