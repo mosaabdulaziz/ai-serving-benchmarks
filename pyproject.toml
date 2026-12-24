@@ -1,0 +1,31 @@
+[project]
+name = "ai-serving-bench"
+version = "0.1.0"
+description = "Standalone VLM serving-framework benchmark pack"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "numpy",
+    "pillow",
+    "pyyaml",
+    "psutil",
+    "nvidia-ml-py",
+    "opencv-python-headless",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+plot = ["matplotlib"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "requires_iris_yaml: conformance tests that require profiles/iris.yaml",
+    "integration: end-to-end tests against the local mock SSE server",
+]
