@@ -617,7 +617,8 @@ def assemble_result(*, spec: RequestSpec, timeline: list[tuple[float, int, int]]
                     timeout_s: float, text: str) -> RequestResult
 class StreamClient:
     def __init__(self, base_url: str, api_key: str = "EMPTY", stream_usage: bool = True,
-                 json_schema: bool = True, timeout_s: float = 30.0): ...
+                 json_schema: bool = True, timeout_s: float = 30.0,
+                 model: str = "default", schemas: dict | None = None): ...
     async def send(self, spec: RequestSpec, payload: PreparedPayload, t_sched: float) -> RequestResult
     async def close(self) -> None
 
@@ -627,7 +628,7 @@ def validate_json_payload(text: str, schema: dict | None) -> tuple[bool, str]
 def is_repetition_loop(text: str) -> bool
 def detect_self_contradiction(parsed: dict, schema_key: str) -> bool
 def evaluate(spec: RequestSpec, result: RequestResult, shape: ShapeSpec,
-             request_e2e_s: float) -> GateOutcome
+             request_e2e_s: float, schema: dict | None = None) -> GateOutcome
 
 # bench/results.py
 def percentile(values: list[float], p: float) -> float        # empty -> 0.0; numpy linear

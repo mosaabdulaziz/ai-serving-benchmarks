@@ -35,12 +35,16 @@ class StreamClient:
         stream_usage: bool = True,
         json_schema: bool = True,
         timeout_s: float = 30.0,
+        model: str = "default",
+        schemas: dict | None = None,
     ):
         self.base_url = base_url
         self.api_key = api_key
         self.stream_usage = stream_usage
         self.json_schema = json_schema
         self.timeout_s = timeout_s
+        self.model = model
+        self.schemas = schemas
 
     async def send(
         self, spec: RequestSpec, payload: PreparedPayload, t_sched: float

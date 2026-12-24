@@ -25,5 +25,6 @@ def evaluate(
     result: RequestResult,
     shape: ShapeSpec,
     request_e2e_s: float,
+    schema: dict | None = None,
 ) -> GateOutcome:
     raise NotImplementedError
