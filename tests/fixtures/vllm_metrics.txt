@@ -1,0 +1,75 @@
+# HELP vllm:num_requests_running Number of requests currently running on GPU.
+# TYPE vllm:num_requests_running gauge
+vllm:num_requests_running{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 3.0
+# HELP vllm:num_requests_waiting Number of requests waiting to be processed.
+# TYPE vllm:num_requests_waiting gauge
+vllm:num_requests_waiting{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 2.0
+# HELP vllm:gpu_cache_usage_perc GPU KV-cache usage. 1 means 100 percent usage.
+# TYPE vllm:gpu_cache_usage_perc gauge
+vllm:gpu_cache_usage_perc{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 0.42
+# HELP vllm:num_preemptions_total Cumulative number of preemption from the engine.
+# TYPE vllm:num_preemptions_total counter
+vllm:num_preemptions_total{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 7.0
+# HELP vllm:prefix_cache_queries_total Prefix cache queries, in total number of prefix tokens.
+# TYPE vllm:prefix_cache_queries_total counter
+vllm:prefix_cache_queries_total{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 12000.0
+# HELP vllm:prefix_cache_hits_total Prefix cache hits, in total number of cached prefix tokens.
+# TYPE vllm:prefix_cache_hits_total counter
+vllm:prefix_cache_hits_total{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 9000.0
+# HELP vllm:request_queue_time_seconds Histogram of time spent in WAITING phase for request.
+# TYPE vllm:request_queue_time_seconds histogram
+vllm:request_queue_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.1"} 5.0
+vllm:request_queue_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.5"} 14.0
+vllm:request_queue_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="1.0"} 18.0
+vllm:request_queue_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:request_queue_time_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 8.4
+vllm:request_queue_time_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:request_prefill_time_seconds Histogram of time spent in PREFILL phase for request.
+# TYPE vllm:request_prefill_time_seconds histogram
+vllm:request_prefill_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.5"} 8.0
+vllm:request_prefill_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="1.0"} 17.0
+vllm:request_prefill_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:request_prefill_time_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 13.2
+vllm:request_prefill_time_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:request_decode_time_seconds Histogram of time spent in DECODE phase for request.
+# TYPE vllm:request_decode_time_seconds histogram
+vllm:request_decode_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.5"} 3.0
+vllm:request_decode_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="2.0"} 19.0
+vllm:request_decode_time_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:request_decode_time_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 21.0
+vllm:request_decode_time_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:time_to_first_token_seconds Histogram of time to first token in seconds.
+# TYPE vllm:time_to_first_token_seconds histogram
+vllm:time_to_first_token_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.5"} 4.0
+vllm:time_to_first_token_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="1.0"} 15.0
+vllm:time_to_first_token_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:time_to_first_token_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 17.5
+vllm:time_to_first_token_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:inter_token_latency_seconds Histogram of inter-token latency in seconds.
+# TYPE vllm:inter_token_latency_seconds histogram
+vllm:inter_token_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.01"} 120.0
+vllm:inter_token_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="0.05"} 220.0
+vllm:inter_token_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 240.0
+vllm:inter_token_latency_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 3.6
+vllm:inter_token_latency_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 240.0
+# HELP vllm:e2e_request_latency_seconds Histogram of end to end request latency in seconds.
+# TYPE vllm:e2e_request_latency_seconds histogram
+vllm:e2e_request_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="1.0"} 6.0
+vllm:e2e_request_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="2.0"} 16.0
+vllm:e2e_request_latency_seconds_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:e2e_request_latency_seconds_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 31.4
+vllm:e2e_request_latency_seconds_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:prompt_tokens Histogram of prompt token counts.
+# TYPE vllm:prompt_tokens histogram
+vllm:prompt_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="1000.0"} 4.0
+vllm:prompt_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="2000.0"} 14.0
+vllm:prompt_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:prompt_tokens_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 31200.0
+vllm:prompt_tokens_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
+# HELP vllm:generation_tokens Histogram of generation token counts.
+# TYPE vllm:generation_tokens histogram
+vllm:generation_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="64.0"} 9.0
+vllm:generation_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="128.0"} 17.0
+vllm:generation_tokens_bucket{model_name="Qwen/Qwen2.5-VL-7B-Instruct",le="+Inf"} 20.0
+vllm:generation_tokens_sum{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 1860.0
+vllm:generation_tokens_count{model_name="Qwen/Qwen2.5-VL-7B-Instruct"} 20.0
