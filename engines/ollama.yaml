@@ -1,0 +1,19 @@
+# Ollama engine profile (OpenAI-compatible API at /v1).
+#
+# The operator starts the server externally (`ollama serve`) and pulls the
+# model first (`ollama pull <model>`); launch is null on purpose.
+# Ollama's OpenAI layer does not accept video_url content parts and streaming
+# responses may omit the usage chunk, so those capabilities are off.
+name: ollama
+display_name: Ollama
+default_model: qwen2.5-vl:7b
+base_url: http://127.0.0.1:11434/v1
+health_url: http://127.0.0.1:11434/
+metrics_url: http://127.0.0.1:11434/metrics
+metrics_adapter: none
+capabilities:
+  stream_usage: false
+  video_url: false
+  json_schema: true
+  extra_body: false
+launch: null

@@ -1,0 +1,19 @@
+# Generic OpenAI-compatible engine template.
+#
+# Edit capabilities to match the target engine: capability misses are
+# recorded (cells marked unsupported) instead of being hidden, but only as
+# accurately as this file declares them. The operator starts the server
+# externally; launch is null on purpose.
+name: generic
+display_name: Generic OpenAI-compatible
+default_model: default
+base_url: http://127.0.0.1:8000/v1
+health_url: http://127.0.0.1:8000/health
+metrics_url: http://127.0.0.1:8000/metrics
+metrics_adapter: none
+capabilities:
+  stream_usage: true
+  video_url: true
+  json_schema: true
+  extra_body: true
+launch: null

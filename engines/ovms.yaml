@@ -1,0 +1,20 @@
+# NVIDIA OVMS (Open Vision Model Server) engine profile.
+#
+# Note: the OVMS OpenAI-compatible API serves one request at a time;
+# concurrency cells above 1 measure server-side queueing, not parallelism.
+# The operator starts the server externally (ovms_openai_api_serve); launch
+# is null on purpose. Streaming and structured-output support varies by the
+# deployed model pipeline, so stream_usage/json_schema are off by default.
+name: ovms
+display_name: NVIDIA OVMS
+default_model: openaiclip
+base_url: http://127.0.0.1:8000/v3
+health_url: http://127.0.0.1:8000/v3/health
+metrics_url: http://127.0.0.1:8000/metrics
+metrics_adapter: none
+capabilities:
+  stream_usage: false
+  video_url: true
+  json_schema: false
+  extra_body: false
+launch: null

@@ -1,0 +1,36 @@
+# SGLang engine profile (OpenAI-compatible server).
+#
+# Recommended launch flags (spec 9.3):
+#   --mm-feature-config <json>      pins multimodal feature extraction for
+#                                   reproducible vision encodings across runs
+#   --context-length 8192           matches the benchmark's long-tier prompts
+#   --disable-radix-cache           use when measuring cold-cache behavior
+name: sglang
+display_name: SGLang
+default_model: Qwen/Qwen2.5-VL-7B-Instruct
+base_url: http://127.0.0.1:30000/v1
+health_url: http://127.0.0.1:30000/health
+metrics_url: http://127.0.0.1:30000/metrics
+metrics_adapter: sglang
+capabilities:
+  stream_usage: true
+  video_url: true
+  json_schema: true
+  extra_body: true
+launch:
+  argv:
+    - python
+    - -m
+    - sglang.launch_server
+    - --model-path
+    - "{model}"
+    - --host
+    - 127.0.0.1
+    - --port
+    - "{port}"
+    - --context-length
+    - "8192"
+  env: {}
+  cwd: null
+  ready_timeout_s: 600.0
+  log_file: results/logs/sglang_server.log

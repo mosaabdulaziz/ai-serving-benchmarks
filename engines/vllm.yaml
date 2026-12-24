@@ -1,0 +1,38 @@
+# vLLM engine profile (OpenAI-compatible server).
+#
+# Recommended launch flags (spec 9.3):
+#   --max-num-batched-tokens 8192   keeps alarm-batch prefill chunks bounded
+#   pixel caps via --mm-processor-kwargs (e.g. {"max_pixels": 1003520})
+#                                   bounds vision-encoder cost on 1280x720 frames
+#   --enable-prefix-caching         only when measuring cold-cache behavior, disable it
+name: vllm
+display_name: vLLM
+default_model: Qwen/Qwen2.5-VL-7B-Instruct
+base_url: http://127.0.0.1:8000/v1
+health_url: http://127.0.0.1:8000/health
+metrics_url: http://127.0.0.1:8000/metrics
+metrics_adapter: vllm
+capabilities:
+  stream_usage: true
+  video_url: true
+  json_schema: true
+  extra_body: true
+launch:
+  argv:
+    - python
+    - -m
+    - vllm.entrypoints.openai.api_server
+    - --model
+    - "{model}"
+    - --served-model-name
+    - "{model}"
+    - --host
+    - 127.0.0.1
+    - --port
+    - "{port}"
+    - --max-num-batched-tokens
+    - "8192"
+  env: {}
+  cwd: null
+  ready_timeout_s: 600.0
+  log_file: results/logs/vllm_server.log

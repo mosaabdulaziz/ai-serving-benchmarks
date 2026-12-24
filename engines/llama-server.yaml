@@ -1,0 +1,36 @@
+# llama.cpp llama-server engine profile (OpenAI-compatible server).
+#
+# Recommended launch flags (spec 9.3):
+#   -c 8192                         context size covering the long tier
+#   --parallel 4                    server slots; keep >= the sweep concurrency
+#   video_url is not accepted by the llama.cpp OpenAI server (image_url only),
+#   so C-video cells are marked unsupported rather than sent.
+name: llama-server
+display_name: llama.cpp server
+default_model: Qwen2.5-VL-7B-Instruct-Q4_K_M
+base_url: http://127.0.0.1:8080/v1
+health_url: http://127.0.0.1:8080/health
+metrics_url: http://127.0.0.1:8080/metrics
+metrics_adapter: none
+capabilities:
+  stream_usage: true
+  video_url: false
+  json_schema: true
+  extra_body: false
+launch:
+  argv:
+    - llama-server
+    - --model
+    - "{model}"
+    - --host
+    - 127.0.0.1
+    - --port
+    - "{port}"
+    - -c
+    - "8192"
+    - --parallel
+    - "4"
+  env: {}
+  cwd: null
+  ready_timeout_s: 300.0
+  log_file: results/logs/llama_server.log
