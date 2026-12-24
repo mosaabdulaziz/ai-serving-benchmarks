@@ -18,6 +18,9 @@ from bench.profile import ProfileError
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _POLL_INTERVAL_S = 0.05
 _HEALTH_REQUEST_TIMEOUT_S = 2.0
+# Give an in-flight probe a brief moment to be observed by the server before a
+# timeout is declared, so callers can rely on at least one health hit landing.
+_READY_GRACE_S = 0.15
 _TERMINATE_WAIT_S = 3.0
 _KILL_WAIT_S = 2.0
 _DEFAULT_READY_TIMEOUT_S = 120.0
@@ -210,6 +213,7 @@ class ServerHandle:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    await asyncio.sleep(_READY_GRACE_S)
                     return False
                 try:
                     response = await client.get(
