@@ -440,20 +440,28 @@ def _apply_timeout(specs: list[RequestSpec], args: argparse.Namespace) -> list[R
     return [dataclasses.replace(spec, timeout_s=args.timeout) for spec in specs]
 
 
+def _reindex_spec(spec: RequestSpec, request_id: str) -> RequestSpec:
+    codes = frame_codes_for_request(spec.shape, request_id, len(spec.expected_codes))
+    marker = f"__codes:{','.join(codes)}__"
+    text_blocks = [
+        re.sub(r"__codes:[0-9,]+__", marker, block)
+        if "__codes:" in block
+        else block
+        for block in spec.text_blocks
+    ]
+    return dataclasses.replace(
+        spec,
+        request_id=request_id,
+        expected_codes=codes,
+        text_blocks=text_blocks,
+    )
+
+
 def _reindex(specs: list[RequestSpec], start: int) -> list[RequestSpec]:
-    reindexed: list[RequestSpec] = []
-    for offset, spec in enumerate(specs):
-        request_id = f"r-{start + offset:06d}"
-        reindexed.append(
-            dataclasses.replace(
-                spec,
-                request_id=request_id,
-                expected_codes=frame_codes_for_request(
-                    spec.shape, request_id, len(spec.expected_codes)
-                ),
-            )
-        )
-    return reindexed
+    return [
+        _reindex_spec(spec, f"r-{start + offset:06d}")
+        for offset, spec in enumerate(specs)
+    ]
 
 
 def _make_client(ctx: _RunContext, args: argparse.Namespace) -> StreamClient:
@@ -944,7 +952,9 @@ def _cmd_ramp(args: argparse.Namespace) -> int:
                     ctx, client, shape_name, shape_spec, schedule, specs, rate
                 )
                 cell["rate"] = rate
-                reason = auto_stop_check(cell, thresholds, state["baseline"])
+                # p50 drift is a degradation flag, not a ramp hard stop (spec 6.2),
+                # so auto-stop is evaluated on p99/goodput/error alone.
+                reason = auto_stop_check(cell, thresholds)
                 cell["passed"] = reason is None
                 if reason is not None:
                     cell["auto_stop_reason"] = reason
@@ -1034,16 +1044,7 @@ def _mixed_specs(
     for order, (shape, indices) in enumerate(sorted(indices_by_shape.items())):
         generated = gen_requests(ctx.profile, ctx.seed + order, len(indices), shape=shape)
         for index, spec in zip(indices, generated):
-            request_id = f"r-{index + 1:06d}"
-            specs.append(
-                dataclasses.replace(
-                    spec,
-                    request_id=request_id,
-                    expected_codes=frame_codes_for_request(
-                        spec.shape, request_id, len(spec.expected_codes)
-                    ),
-                )
-            )
+            specs.append(_reindex_spec(spec, f"r-{index + 1:06d}"))
     return _apply_timeout(specs, args)
 
 
