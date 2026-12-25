@@ -103,8 +103,8 @@ async def run_open_loop(
         delay = t_sched - loop.time()
         if delay > 0:
             await asyncio.sleep(delay)
+        lags.append(max(0.0, loop.time() - t_sched))
         payload, prep_ms = await _fetch_payload(pool, shape, spec.request_id)
-        lags.append(loop.time() - t_sched)
         in_flight += 1
         peak_in_flight = max(peak_in_flight, in_flight)
         try:

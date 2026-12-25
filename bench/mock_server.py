@@ -221,7 +221,8 @@ class _MockHandler(BaseHTTPRequestHandler):
         text = _extract_prompt_text(body)
         recipe = _select_recipe(self.server.script, text, index)
         schema = _response_schema(body)
-        self._respond(recipe, text, body.get("model", "mock"), schema)
+        stream = bool(body.get("stream", True))
+        self._respond(recipe, text, body.get("model", "mock"), schema, stream=stream)
 
     def _read_json_body(self) -> dict | None:
         length = int(self.headers.get("Content-Length") or 0)
@@ -233,7 +234,13 @@ class _MockHandler(BaseHTTPRequestHandler):
         return body if isinstance(body, dict) else None
 
     def _respond(
-        self, recipe: dict, text: str, model: str, schema: dict | None = None
+        self,
+        recipe: dict,
+        text: str,
+        model: str,
+        schema: dict | None = None,
+        *,
+        stream: bool = True,
     ) -> None:
         kind = recipe.get("kind", "stream")
         if kind == "http_503":
@@ -242,8 +249,25 @@ class _MockHandler(BaseHTTPRequestHandler):
         if kind == "timeout":
             time.sleep(recipe.get("delay_ms", 0) / 1000)
         if kind in ("timeout", "empty"):
-            self._open_sse()
-            self._emit(_DONE_LINE)
+            if stream:
+                self._open_sse()
+                self._emit(_DONE_LINE)
+            else:
+                self._send_json(
+                    200,
+                    {
+                        "id": "chatcmpl-mock",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": ""},
+                                "finish_reason": recipe.get("finish_reason", "stop"),
+                            }
+                        ],
+                    },
+                )
             return
         if kind == "invalid_json":
             tokens = [{"content": _INVALID_JSON_TEXT}]
@@ -256,7 +280,29 @@ class _MockHandler(BaseHTTPRequestHandler):
             tokens = recipe.get("tokens") or []
         else:
             raise ValueError(f"unknown recipe kind: {kind}")
-        self._stream_tokens(recipe, tokens, kind, model)
+        if stream:
+            self._stream_tokens(recipe, tokens, kind, model)
+            return
+        delay_ms = recipe.get("delay_ms", 0)
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000)
+        content = "".join(token.get("content") or "" for token in tokens)
+        completion: dict = {
+            "id": "chatcmpl-mock",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": recipe.get("finish_reason", "stop"),
+                }
+            ],
+        }
+        usage = recipe.get("usage")
+        if kind != "no_usage" and usage:
+            completion["usage"] = usage
+        self._send_json(200, completion)
 
     def _stream_tokens(
         self, recipe: dict, tokens: list[dict], kind: str, model: str

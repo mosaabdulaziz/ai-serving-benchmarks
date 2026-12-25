@@ -4,7 +4,7 @@ import random
 from datetime import datetime, timedelta, timezone
 
 from bench.profile import ShapeSpec, WorkloadProfile
-from bench.textgen import dynamic_suffix, render_system_prompt
+from bench.textgen import Calibration, dynamic_suffix, static_prefix_calibrated
 from bench.types import RequestSpec, frame_codes_for_request
 
 _SAMPLING_DEFAULTS = {
@@ -148,6 +148,7 @@ def gen_requests(
     count: int,
     shape: str | None = None,
     tier_mix: dict[str, float] | None = None,
+    calibration: Calibration | None = None,
 ) -> list[RequestSpec]:
     if count < 0:
         raise ValueError("count must be non-negative")
@@ -169,7 +170,9 @@ def gen_requests(
         clock = _synthetic_clock(rng)
         suffix = dynamic_suffix(scenario, camera, clock)
         markers = f"__shape:{selected.name}__ __codes:{','.join(expected_codes)}__"
-        system_prompt = render_system_prompt(tier_name, scenario, None)
+        system_prompt = static_prefix_calibrated(
+            tier_name, profile.tiers[tier_name], calibration
+        )
         sampling = _sampling_fields(profile, selected)
         request_seed = rng.randrange(1, 2**31)
         specs.append(

@@ -201,7 +201,14 @@ def _closed_loop_section(runs: list[dict]) -> list[str]:
             e2e = _cell_pct(cell)
             ttft = percentiles.get("ttft_ms") or {}
             tpot = percentiles.get("tpot_ms") or {}
-            shape_itl = itl.get(shape, {"p95": 0.0, "stalls": 0})
+            cell_itl = cell.get("itl")
+            if isinstance(cell_itl, dict):
+                itl_p95_ms = float(cell_itl.get("p95_ms", 0.0))
+                itl_stalls = int(cell_itl.get("stalls_gt_1s", 0))
+            else:
+                shape_itl = itl.get(shape, {"p95": 0.0, "stalls": 0})
+                itl_p95_ms = shape_itl["p95"] * 1000.0
+                itl_stalls = shape_itl["stalls"]
             flags = cell.get("flags") or {}
             flag_text = (
                 ",".join(
@@ -225,8 +232,8 @@ def _closed_loop_section(runs: list[dict]) -> list[str]:
                     _fmt(ttft.get("p50", 0.0)),
                     _fmt(ttft.get("p95", 0.0)),
                     _fmt(tpot.get("p50", 0.0)),
-                    _fmt(shape_itl["p95"] * 1000.0),
-                    shape_itl["stalls"],
+                    _fmt(itl_p95_ms),
+                    itl_stalls,
                     _fmt(cell.get("goodput", 0.0)),
                     _fmt(cell.get("goodput_ratio", 0.0)),
                     _pct(cell.get("error_rate", 0.0)),
@@ -359,6 +366,13 @@ def _mixed_section(runs: list[dict]) -> list[str]:
             f"A stream at {mixed.get('rate_a', '?')} req/s plus {mixed.get('heavy_shape', '?')} "
             f"every {mixed.get('heavy_every_s', '?')} s over {mixed.get('duration_s', '?')} s."
         )
+        baseline = mixed.get("baseline")
+        if isinstance(baseline, dict):
+            base_p95 = _cell_pct(baseline).get("p95", 0.0)
+            lines.append(f"Baseline A E2E p95: {_fmt(base_p95)} ms")
+        hol_ratio = mixed.get("hol_interference_ratio")
+        if isinstance(hol_ratio, (int, float)):
+            lines.append(f"HOL interference ratio: {hol_ratio:.2f}x")
         lines.append("")
         rows = []
         for cell in run["summary"].get("cells") or []:
@@ -440,24 +454,7 @@ def _soak_section(runs: list[dict]) -> list[str]:
     return lines
 
 
-def _scorecard_section(
-    runs: list[dict], weights_override: dict[str, float] | None
-) -> list[str]:
-    weights: dict[str, float] = {
-        str(key): float(value) for key, value in (weights_override or {}).items()
-    }
-    if not weights:
-        for run in runs:
-            candidate = run["manifest"].get("weights")
-            if isinstance(candidate, dict) and candidate:
-                weights = {str(key): float(value) for key, value in candidate.items()}
-                break
-    lines = ["## Tier scorecard", ""]
-    if not weights:
-        lines.append("_No profile weights available; scorecard not ranked._")
-        lines.append("")
-        return lines
-
+def _collect_engine_capacities(runs: list[dict]) -> dict[tuple[str, str], dict]:
     engines: dict[tuple[str, str], dict] = {}
     for run in runs:
         key = (run["engine"], run["model"])
@@ -479,17 +476,42 @@ def _scorecard_section(
             if cell.get("n_valid", 0) <= 0:
                 continue
             goodput = float(cell.get("goodput", 0.0))
-            stable = float(cell.get("error_rate", 1.0)) <= 0.02
+            stable = (
+                float(cell.get("error_rate", 1.0)) <= 0.02
+                and float(cell.get("goodput_ratio", 0.0)) >= 0.85
+            )
             if cell.get("rate") is not None:
                 if cell.get("passed") and stable and shape == "A":
                     entry["ramp"][shape] = max(entry["ramp"].get(shape, 0.0), goodput)
                 continue
             if stable:
                 entry["loop"][shape] = max(entry["loop"].get(shape, 0.0), goodput)
+    return engines
 
-    total_weight = sum(weights.values())
-    ranked: list[dict] = []
-    others: list[tuple[dict, str]] = []
+
+def _scorecard_section(
+    runs: list[dict], weights_override: dict[str, float] | None
+) -> list[str]:
+    weights: dict[str, float] = {
+        str(key): float(value) for key, value in (weights_override or {}).items()
+    }
+    if not weights:
+        for run in runs:
+            candidate = run["manifest"].get("weights")
+            if isinstance(candidate, dict) and candidate:
+                weights = {str(key): float(value) for key, value in candidate.items()}
+                break
+    lines = ["## Tier scorecard", ""]
+    if not weights:
+        lines.append("_No profile weights available; scorecard not ranked._")
+        lines.append("")
+        return lines
+
+    engines = _collect_engine_capacities(runs)
+
+    # First pass: compute raw capacity per (engine, model) and weight key.
+    capacities_by_engine: dict[tuple[str, str], dict[str, float]] = {}
+    max_cap: dict[str, dict[str, float]] = {}
     for (engine, model), entry in sorted(engines.items()):
         capacities: dict[str, float] = {}
         for weight_key in weights:
@@ -510,17 +532,29 @@ def _scorecard_section(
                         entry["ramp"].get(shape, entry["loop"].get(shape, 0.0))
                         for shape in d_shapes
                     )
+        capacities_by_engine[(engine, model)] = capacities
+        model_max = max_cap.setdefault(model, {})
+        for weight_key, capacity in capacities.items():
+            model_max[weight_key] = max(model_max.get(weight_key, 0.0), capacity)
+
+    # Second/third pass: normalize against best engine for the same model class.
+    total_weight = sum(weights.values())
+    ranked: list[dict] = []
+    others: list[tuple[dict, str]] = []
+    for (engine, model), entry in sorted(engines.items()):
+        capacities = capacities_by_engine[(engine, model)]
+        model_max = max_cap.get(model, {})
         covered = sum(weights[weight_key] for weight_key in capacities)
         coverage = covered / total_weight if total_weight > 0 else 0.0
-        best = max(capacities.values()) if capacities else 0.0
-        score = (
-            sum(
-                weights[weight_key] * (capacity / best)
-                for weight_key, capacity in capacities.items()
-            )
-            if best > 0
-            else 0.0
-        )
+        if covered > 0:
+            weighted_sum = 0.0
+            for weight_key, capacity in capacities.items():
+                best_for_shape = model_max.get(weight_key, 0.0)
+                shape_score = capacity / best_for_shape if best_for_shape > 0 else 0.0
+                weighted_sum += weights[weight_key] * shape_score
+            score = weighted_sum / covered
+        else:
+            score = 0.0
         row = {
             "engine": engine,
             "model": model,
@@ -536,7 +570,7 @@ def _scorecard_section(
         for note in sorted(set(entry["unsupported"])):
             lines.append(f"- {engine} / {model}: {note} (excluded from ranking, never zero)")
 
-    ranked.sort(key=lambda row: row["score"], reverse=True)
+    ranked.sort(key=lambda row: (row["score"], row["coverage"]), reverse=True)
     if ranked:
         lines.extend(
             _table(
@@ -558,6 +592,58 @@ def _scorecard_section(
         lines.append(f"- {row['engine']} / {row['model']}: not ranked ({reason})")
     if not ranked and not others:
         lines.append("_No measured shapes to rank._")
+    lines.append("")
+    return lines
+
+
+def _iris_capacity_section(runs: list[dict]) -> list[str]:
+    engines = _collect_engine_capacities(runs)
+    rows = []
+    for (engine, model), entry in sorted(engines.items()):
+        a_cap = entry["ramp"].get("A", entry["loop"].get("A"))
+        c_cap = max(
+            (
+                entry["loop"][shape]
+                for shape in ("C-video", "C-images")
+                if shape in entry["loop"]
+            ),
+            default=None,
+        )
+        d_cap = max(
+            (
+                entry["loop"][shape]
+                for shape in entry["loop"]
+                if shape.startswith("D")
+            ),
+            default=None,
+        )
+        if a_cap is None and c_cap is None and d_cap is None:
+            continue
+        rows.append(
+            [
+                engine,
+                model,
+                _fmt(c_cap * 4.0) if c_cap is not None else "-",
+                _fmt(a_cap * 60.0) if a_cap is not None else "-",
+                _fmt(d_cap * 60.0) if d_cap is not None else "-",
+            ]
+        )
+    lines = ["## IRIS capacity translation", ""]
+    if rows:
+        lines.extend(
+            _table(
+                [
+                    "engine",
+                    "model",
+                    "proactive cameras (C*4s)",
+                    "alarm checks/min (A*60s)",
+                    "chat turns/min (D*60s)",
+                ],
+                rows,
+            )
+        )
+    else:
+        lines.append("_No stable capacity figures available._")
     lines.append("")
     return lines
 
@@ -706,6 +792,7 @@ def _write_report_md(
     lines.extend(_mixed_section(runs))
     lines.extend(_soak_section(runs))
     lines.extend(_scorecard_section(runs, weights_override))
+    lines.extend(_iris_capacity_section(runs))
     path = out_dir / "report.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path

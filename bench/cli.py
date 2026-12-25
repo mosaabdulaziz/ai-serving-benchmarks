@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import re
+import statistics
 import subprocess
 import sys
 import threading
@@ -28,7 +29,14 @@ from bench.loadgen import (
 from bench.payloads import PayloadPool, make_frame, make_video
 from bench.profile import WorkloadProfile, load_profile
 from bench.report import render_report
-from bench.results import CellRun, append_jsonl, percentile, summarize_cell, write_manifest
+from bench.results import (
+    CellRun,
+    append_jsonl,
+    derived_metrics,
+    percentile,
+    summarize_cell,
+    write_manifest,
+)
 from bench.servers import EngineProfile, ServerHandle, load_engine
 from bench.simulate import (
     gen_requests,
@@ -36,7 +44,13 @@ from bench.simulate import (
     poisson_schedule,
     storm_schedule,
 )
-from bench.telemetry import GpuSampler, HostSampler, quiet_gpu_check, sample_loop
+from bench.telemetry import (
+    EngineMetricsSampler,
+    GpuSampler,
+    HostSampler,
+    quiet_gpu_check,
+    sample_loop,
+)
 from bench.textgen import (
     Calibration,
     FILLER_SENTENCES,
@@ -215,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     mixed.add_argument("--rates", type=_csv_floats, default=None, help="CSV; first value is the A-stream rate")
     mixed.add_argument("--heavy-shape", default=None, help="heavy shape (default: profile)")
     mixed.add_argument("--heavy-every", type=float, default=None, help="heavy-shape period seconds (default: profile)")
+    mixed.add_argument("--baseline-run", default=None, help="run dir to use as Shape A baseline instead of probing")
+    mixed.add_argument("--baseline-seconds", type=float, default=None, help="duration-bounded Shape A baseline phase")
 
     soak = subcommands.add_parser("soak", help="duration-bounded mixed soak with drift report")
     _add_server_flags(soak)
@@ -250,6 +266,7 @@ class _RunContext:
     seed: int
     pool: PayloadPool
     manifest: dict
+    calibration: Calibration | None = None
 
 
 def _slug(text: str) -> str:
@@ -318,14 +335,55 @@ def _resolve_engine(args: argparse.Namespace) -> EngineProfile:
     )
 
 
-def _calibration_manifest(args: argparse.Namespace) -> dict | None:
-    if not args.calibration:
+def _load_run_calibration(
+    args: argparse.Namespace, model: str
+) -> tuple[str | None, Calibration | None]:
+    if args.calibration:
+        return args.calibration, load_calibration(Path(args.calibration))
+    default_path = Path("profiles") / "calibrations" / f"{_slug(model)}.json"
+    if default_path.exists():
+        return str(default_path), load_calibration(default_path)
+    return None, None
+
+
+def _calibration_manifest(
+    path: str | None, calibration: Calibration | None
+) -> dict | None:
+    if path is None:
         return None
-    calibration = load_calibration(Path(args.calibration))
     return {
-        "path": args.calibration,
+        "path": path,
         "calibration": dataclasses.asdict(calibration) if calibration is not None else None,
     }
+
+
+def _apply_visual_format_variant(
+    profile: WorkloadProfile, args: argparse.Namespace
+) -> WorkloadProfile:
+    visual_format = (args.variants or {}).get("visual_format")
+    if not visual_format:
+        return profile
+    if visual_format not in ("image_sequence", "image_url", "video_url"):
+        raise ValueError(
+            f"unknown visual_format variant {visual_format!r}; "
+            "expected image_sequence, image_url, or video_url"
+        )
+    targets = (
+        list(args.shapes)
+        if getattr(args, "shapes", None)
+        else (
+            [args.shape]
+            if getattr(args, "shape", None)
+            else ["C-video", "C-images"]
+        )
+    )
+    updated_shapes = dict(profile.shapes)
+    for name in targets:
+        if name in updated_shapes:
+            updated_shapes[name] = dataclasses.replace(
+                updated_shapes[name], visual_path=visual_format
+            )
+    return dataclasses.replace(profile, shapes=updated_shapes)
 
 
 def _run_dir(args: argparse.Namespace, command: str, engine_name: str, model: str) -> Path:
@@ -341,7 +399,8 @@ def _prepare_run(args: argparse.Namespace, command: str) -> _RunContext:
     base_url = (args.base_url or engine.base_url or "").rstrip("/")
     if not base_url:
         raise RuntimeError("--base-url (or an engine with base_url) is required")
-    profile = load_profile(args.profile)
+    profile = _apply_visual_format_variant(load_profile(args.profile), args)
+    cal_path, calibration = _load_run_calibration(args, model)
     run_dir = _run_dir(args, command, engine.name, model)
     seed = int(args.seed)
     pool = PayloadPool(profile, seed, budget_mb=args.pool_budget_mb)
@@ -362,7 +421,7 @@ def _prepare_run(args: argparse.Namespace, command: str) -> _RunContext:
         "dependency_versions": _dependency_versions(),
         "profile": {"path": str(args.profile), "sha256": _sha256(Path(args.profile))},
         "weights": dict(profile.weights),
-        "calibration": _calibration_manifest(args),
+        "calibration": _calibration_manifest(cal_path, calibration),
         "engine": {
             "name": engine.name,
             "display_name": engine.display_name,
@@ -399,6 +458,7 @@ def _prepare_run(args: argparse.Namespace, command: str) -> _RunContext:
         seed=seed,
         pool=pool,
         manifest=manifest,
+        calibration=calibration,
     )
 
 
@@ -426,18 +486,32 @@ def _inner_schema(profile: WorkloadProfile, shape_spec) -> dict | None:
     return schema if isinstance(schema, dict) else None
 
 
-def _capability_miss(shape_spec, capabilities: dict) -> str | None:
+def _capability_miss(
+    shape_spec, capabilities: dict, variants: dict | None = None
+) -> str | None:
     if shape_spec.visual_path == "video_url" and not capabilities.get("video_url", False):
         return "video_url capability missing"
-    if shape_spec.schema_key is not None and not capabilities.get("json_schema", False):
+    schema_off = (variants or {}).get("schema") == "off"
+    if (
+        shape_spec.schema_key is not None
+        and not schema_off
+        and not capabilities.get("json_schema", False)
+    ):
         return "json_schema capability missing"
     return None
 
 
-def _apply_timeout(specs: list[RequestSpec], args: argparse.Namespace) -> list[RequestSpec]:
-    if args.timeout is None:
+def _apply_request_flags(
+    specs: list[RequestSpec], args: argparse.Namespace
+) -> list[RequestSpec]:
+    overrides: dict = {}
+    if args.timeout is not None:
+        overrides["timeout_s"] = args.timeout
+    if getattr(args, "no_stream", False):
+        overrides["stream"] = False
+    if not overrides:
         return specs
-    return [dataclasses.replace(spec, timeout_s=args.timeout) for spec in specs]
+    return [dataclasses.replace(spec, **overrides) for spec in specs]
 
 
 def _reindex_spec(spec: RequestSpec, request_id: str) -> RequestSpec:
@@ -474,11 +548,27 @@ def _make_client(ctx: _RunContext, args: argparse.Namespace) -> StreamClient:
         timeout_s=args.timeout if args.timeout is not None else 30.0,
         model=ctx.model,
         schemas=ctx.profile.schemas,
+        extra_body=bool(capabilities.get("extra_body", True)),
     )
 
 
-def _request_row(spec: RequestSpec, result: RequestResult, outcome: GateOutcome) -> dict:
-    return {
+def _gpu_contended_flag(ctx: _RunContext) -> bool:
+    return bool((ctx.manifest.get("quiet_gpu") or {}).get("gpu_contended"))
+
+
+def _request_row(
+    spec: RequestSpec,
+    result: RequestResult,
+    outcome: GateOutcome,
+    *,
+    concurrency: int | None = None,
+    rate: float | None = None,
+) -> dict:
+    metrics = derived_metrics(result)
+    sched_lag_ms = max(
+        0.0, (result.t_send - result.t_sched) * 1000.0 - result.prep_ms
+    )
+    row = {
         "request_id": result.request_id,
         "shape": result.shape,
         "scenario": result.scenario,
@@ -496,10 +586,21 @@ def _request_row(spec: RequestSpec, result: RequestResult, outcome: GateOutcome)
         "text_excerpt": result.text_excerpt,
         "itl": result.itl,
         "prep_ms": result.prep_ms,
+        "scheduling_lag_ms": sched_lag_ms,
         "censored": result.censored,
         "n_images": result.n_images,
-        "e2e_ms": (result.t_end - result.t_send) * 1000.0,
+        "ttft_ms": metrics["ttft_ms"],
+        "ttfc_ms": metrics["ttfc_ms"],
+        "tpot_ms": metrics["tpot_ms"],
+        "e2e_ms": metrics["e2e_ms"],
+        "prefill_tps": metrics["prefill_tps"],
+        "decode_tps": metrics["decode_tps"],
     }
+    if concurrency is not None:
+        row["concurrency"] = concurrency
+    if rate is not None:
+        row["rate"] = rate
+    return row
 
 
 def _evaluate(
@@ -508,6 +609,9 @@ def _evaluate(
     warmup_n: int,
     specs: list[RequestSpec],
     cell_run: CellRun,
+    *,
+    concurrency: int | None = None,
+    rate: float | None = None,
 ) -> tuple[list[GateOutcome], list[dict]]:
     inner_schema = _inner_schema(ctx.profile, shape_spec)
     by_id = {result.request_id: result for result in cell_run.results}
@@ -519,7 +623,9 @@ def _evaluate(
             spec, result, shape_spec, shape_spec.request_e2e_s, inner_schema
         )
         outcomes.append(outcome)
-        rows.append(_request_row(spec, result, outcome))
+        rows.append(
+            _request_row(spec, result, outcome, concurrency=concurrency, rate=rate)
+        )
     return outcomes, rows
 
 
@@ -532,23 +638,34 @@ async def _closed_cell(
     n_workers: int,
     requests: int | None = None,
     warmup: int | None = None,
+    tier_mix: dict[str, float] | None = None,
 ) -> dict:
     requests_n = args.requests if requests is None else requests
     warmup_n = args.warmup if warmup is None else warmup
-    specs = _apply_timeout(
-        gen_requests(ctx.profile, ctx.seed, requests_n + warmup_n, shape=shape_name),
+    specs = _apply_request_flags(
+        gen_requests(
+            ctx.profile,
+            ctx.seed,
+            requests_n + warmup_n,
+            shape=shape_name,
+            tier_mix=tier_mix,
+            calibration=ctx.calibration,
+        ),
         args,
     )
     await asyncio.to_thread(
         ctx.pool.prepare, shape_name, [spec.request_id for spec in specs]
     )
     cell_run = await run_closed_loop(client, specs, ctx.pool, n_workers, warmup_n, shape_name)
-    outcomes, rows = _evaluate(ctx, shape_spec, warmup_n, specs, cell_run)
+    outcomes, rows = _evaluate(
+        ctx, shape_spec, warmup_n, specs, cell_run, concurrency=n_workers
+    )
     for row in rows:
         append_jsonl(ctx.run_dir / "requests.jsonl", row)
     summary = summarize_cell(cell_run.results, outcomes, shape_spec, cell_run.wall_s)
     summary["concurrency"] = n_workers
     summary["flags"]["client_overloaded"] = bool(cell_run.flags.get("client_overloaded"))
+    summary["flags"]["gpu_contended"] = _gpu_contended_flag(ctx)
     return summary
 
 
@@ -568,13 +685,16 @@ async def _open_cell(
     cell_run = await run_open_loop(
         client, specs, ctx.pool, schedule, shape_name, max_inflight
     )
-    outcomes, rows = _evaluate(ctx, shape_spec, 0, specs, cell_run)
+    outcomes, rows = _evaluate(
+        ctx, shape_spec, 0, specs, cell_run, rate=offered_lambda
+    )
     for row in rows:
         append_jsonl(ctx.run_dir / "requests.jsonl", row)
     summary = summarize_cell(
         cell_run.results, outcomes, shape_spec, cell_run.wall_s, offered_lambda
     )
     summary["flags"]["client_overloaded"] = bool(cell_run.flags.get("client_overloaded"))
+    summary["flags"]["gpu_contended"] = _gpu_contended_flag(ctx)
     return summary
 
 
@@ -597,9 +717,14 @@ async def _run_with_telemetry_and_launch(args, ctx: _RunContext, work):
     stop = asyncio.Event()
     telemetry_task = None
     if not args.skip_telemetry:
+        samplers: dict = {"gpu": GpuSampler(), "host": HostSampler()}
+        if ctx.engine.metrics_adapter != "none" and ctx.engine.metrics_url:
+            samplers["engine"] = EngineMetricsSampler(
+                ctx.engine.metrics_url, ctx.engine.metrics_adapter
+            )
         telemetry_task = asyncio.create_task(
             sample_loop(
-                {"gpu": GpuSampler(), "host": HostSampler()},
+                samplers,
                 ctx.run_dir / "telemetry.jsonl",
                 stop=stop,
             )
@@ -636,7 +761,9 @@ def _run_grid(
                 shape_spec = _shape_spec(ctx, shape_name)
                 workers = concurrencies_override or _concurrencies(args, shape_spec)
                 for n_workers in workers:
-                    miss = _capability_miss(shape_spec, ctx.engine.capabilities)
+                    miss = _capability_miss(
+                        shape_spec, ctx.engine.capabilities, args.variants
+                    )
                     if miss is not None:
                         cells.append(
                             {
@@ -704,7 +831,13 @@ def _cutoff_hit(results: list[RequestResult]) -> str | None:
     return None
 
 
-def _probe_spec(request_id: str, text: str, timeout_s: float, seed: int = 0) -> RequestSpec:
+def _probe_spec(
+    request_id: str,
+    text: str,
+    timeout_s: float,
+    seed: int = 0,
+    stream: bool = True,
+) -> RequestSpec:
     return RequestSpec(
         request_id=request_id,
         shape="probe",
@@ -722,7 +855,7 @@ def _probe_spec(request_id: str, text: str, timeout_s: float, seed: int = 0) -> 
         repetition_penalty=1.0,
         reasoning_effort=None,
         schema_key=None,
-        stream=True,
+        stream=stream,
         timeout_s=timeout_s,
     )
 
@@ -745,6 +878,7 @@ async def _question_mark_probe(
             f"What three-digit code is visible in the frame? __shape:A__ __codes:107__",
             args.timeout if args.timeout is not None else 30.0,
             seed=ctx.seed + index,
+            stream=not getattr(args, "no_stream", False),
         )
         result = await client.send(spec, payload, time.monotonic())
         probes.append(
@@ -772,10 +906,30 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
             outcomes: list[GateOutcome] = []
             results: list[RequestResult] = []
             probes = []
+            prompt_tokens_by_shape: dict[str, dict] = {}
             for shape_name in shapes:
                 shape_spec = _shape_spec(ctx, shape_name)
-                specs = _apply_timeout(
-                    gen_requests(ctx.profile, ctx.seed, args.gate_calls, shape=shape_name),
+                miss = _capability_miss(
+                    shape_spec, ctx.engine.capabilities, args.variants
+                )
+                if miss is not None:
+                    probes.append(
+                        {
+                            "shape": shape_name,
+                            "unsupported": miss,
+                            "n_total": 0,
+                            "n_valid": 0,
+                        }
+                    )
+                    continue
+                specs = _apply_request_flags(
+                    gen_requests(
+                        ctx.profile,
+                        ctx.seed,
+                        args.gate_calls,
+                        shape=shape_name,
+                        calibration=ctx.calibration,
+                    ),
                     args,
                 )
                 await asyncio.to_thread(
@@ -787,6 +941,18 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
                     append_jsonl(ctx.run_dir / "requests.jsonl", row)
                 outcomes.extend(cell_outcomes)
                 results.extend(cell_run.results)
+                token_counts = [
+                    int((result.usage or {}).get("prompt_tokens"))
+                    for result in cell_run.results
+                    if isinstance(result.usage, dict)
+                    and result.usage.get("prompt_tokens") is not None
+                ]
+                if token_counts:
+                    prompt_tokens_by_shape[shape_name] = {
+                        "min": min(token_counts),
+                        "median": statistics.median(token_counts),
+                        "max": max(token_counts),
+                    }
                 probes.append(
                     {
                         "shape": shape_name,
@@ -800,6 +966,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         state["outcomes"] = outcomes
         state["results"] = results
         state["probes"] = probes
+        state["prompt_tokens_by_shape"] = prompt_tokens_by_shape
         state["question_mark"] = question_mark
 
     asyncio.run(_run_with_telemetry_and_launch(args, ctx, work))
@@ -813,6 +980,11 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     valid_rate = n_valid / n_total if n_total else 0.0
     threshold = float(ctx.profile.thresholds.get("json_valid_rate", 0.999))
     cutoff_reason = _cutoff_hit(state["results"])
+    frame_gate_inconclusive = (
+        frame_counts["fail"] == 0
+        and frame_counts["pass"] == 0
+        and frame_counts["inconclusive"] > 0
+    )
     gates_pass = (
         frame_counts["fail"] == 0 and valid_rate >= threshold and cutoff_reason is None
     )
@@ -822,6 +994,8 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         "gates": {
             "pass": gates_pass,
             "frame": frame_counts,
+            "frame_gate_inconclusive": frame_gate_inconclusive,
+            "prompt_tokens_by_shape": state["prompt_tokens_by_shape"],
             "json_valid": n_valid,
             "json_total": n_total,
             "json_valid_rate": valid_rate,
@@ -836,13 +1010,60 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 def _auto_stop_thresholds(profile: WorkloadProfile) -> dict:
     hard = profile.thresholds.get("hard_stop") or {}
-    degradation = profile.thresholds.get("degradation") or {}
     return {
         "p99_s": hard.get("p99_s"),
         "min_goodput_ratio": hard.get("goodput_ratio", hard.get("min_goodput_ratio")),
         "max_error_rate": hard.get("error_rate", hard.get("max_error_rate")),
-        "p50_drift": degradation.get("p50_drift", 0.25),
     }
+
+
+def _ramp_tier_mix(profile: WorkloadProfile, shape_name: str) -> dict[str, float] | None:
+    if shape_name != "A":
+        return None
+    raw = (profile.schedules.get("ramp") or {}).get("tier_mix")
+    if not isinstance(raw, dict):
+        return None
+    filtered = {
+        str(key): float(value)
+        for key, value in raw.items()
+        if str(key) in profile.tiers and float(value) > 0
+    }
+    return filtered or None
+
+
+def _knee_passed(
+    cell: dict,
+    hard_reason: str | None,
+    shape_spec,
+    profile: WorkloadProfile,
+    baseline_summary: dict | None,
+) -> bool:
+    if hard_reason is not None:
+        return False
+    e2e = (cell.get("percentiles") or {}).get("e2e_ms") or {}
+    if not shape_spec.provisional and isinstance(shape_spec.sla, dict):
+        p95_bound_s = shape_spec.sla.get("p95")
+        cur_p95_ms = e2e.get("p95")
+        if (
+            p95_bound_s is not None
+            and cur_p95_ms is not None
+            and cur_p95_ms / 1000.0 > float(p95_bound_s)
+        ):
+            return False
+    if baseline_summary is not None:
+        base_p50 = (
+            (baseline_summary.get("percentiles") or {})
+            .get("e2e_ms", {})
+            .get("p50")
+        )
+        cur_p50 = e2e.get("p50")
+        drift_limit = float(
+            (profile.thresholds.get("degradation") or {}).get("p50_drift", 0.25)
+        )
+        if base_p50 and base_p50 > 0 and cur_p50 is not None:
+            if (cur_p50 - base_p50) / base_p50 > drift_limit:
+                return False
+    return True
 
 
 def _default_ramp_rates(profile: WorkloadProfile) -> list[float]:
@@ -872,6 +1093,7 @@ async def _ramp_baseline(
     shape_name: str,
     shape_spec,
     next_id: int,
+    tier_mix: dict[str, float] | None = None,
 ) -> tuple[dict | None, int]:
     if args.baseline_run:
         return _load_baseline_summary(Path(args.baseline_run)), next_id
@@ -882,8 +1104,15 @@ async def _ramp_baseline(
         outcomes: list[GateOutcome] = []
         while True:
             specs = _reindex(
-                _apply_timeout(
-                    gen_requests(ctx.profile, ctx.seed + len(results), 1, shape=shape_name),
+                _apply_request_flags(
+                    gen_requests(
+                        ctx.profile,
+                        ctx.seed + len(results),
+                        1,
+                        shape=shape_name,
+                        tier_mix=tier_mix,
+                        calibration=ctx.calibration,
+                    ),
                     args,
                 ),
                 next_id,
@@ -893,16 +1122,30 @@ async def _ramp_baseline(
                 ctx.pool.prepare, shape_name, [spec.request_id for spec in specs]
             )
             cell_run = await run_closed_loop(client, specs, ctx.pool, 1, 0, shape_name)
-            cell_outcomes, rows = _evaluate(ctx, shape_spec, 0, specs, cell_run)
+            cell_outcomes, rows = _evaluate(
+                ctx, shape_spec, 0, specs, cell_run, concurrency=1
+            )
             for row in rows:
                 append_jsonl(ctx.run_dir / "requests.jsonl", row)
             results.extend(cell_run.results)
             outcomes.extend(cell_outcomes)
             if time.monotonic() >= deadline:
                 break
-        return summarize_cell(results, outcomes, shape_spec, time.monotonic() - started), next_id
+        summary = summarize_cell(
+            results, outcomes, shape_spec, time.monotonic() - started
+        )
+        summary["flags"]["gpu_contended"] = _gpu_contended_flag(ctx)
+        return summary, next_id
     baseline = await _closed_cell(
-        ctx, args, client, shape_name, shape_spec, 1, requests=10, warmup=1
+        ctx,
+        args,
+        client,
+        shape_name,
+        shape_spec,
+        1,
+        requests=10,
+        warmup=1,
+        tier_mix=tier_mix,
     )
     return baseline, next_id + 11
 
@@ -913,13 +1156,14 @@ def _cmd_ramp(args: argparse.Namespace) -> int:
     shape_spec = _shape_spec(ctx, shape_name)
     rates = args.rates or _default_ramp_rates(ctx.profile)
     thresholds = _auto_stop_thresholds(ctx.profile)
+    tier_mix = _ramp_tier_mix(ctx.profile, shape_name)
     state: dict = {"cells": [], "baseline": None, "auto_stop_reason": None, "knee": None}
 
     async def work() -> None:
         client = _make_client(ctx, args)
         try:
             state["baseline"], next_id = await _ramp_baseline(
-                ctx, args, client, shape_name, shape_spec, 1
+                ctx, args, client, shape_name, shape_spec, 1, tier_mix=tier_mix
             )
             steps: list[dict] = []
             for step_index, rate in enumerate(rates):
@@ -939,9 +1183,14 @@ def _cmd_ramp(args: argparse.Namespace) -> int:
                     state["cells"].append(empty)
                     continue
                 specs = _reindex(
-                    _apply_timeout(
+                    _apply_request_flags(
                         gen_requests(
-                            ctx.profile, ctx.seed + step_index, len(schedule), shape=shape_name
+                            ctx.profile,
+                            ctx.seed + step_index,
+                            len(schedule),
+                            shape=shape_name,
+                            tier_mix=tier_mix,
+                            calibration=ctx.calibration,
                         ),
                         args,
                     ),
@@ -952,16 +1201,16 @@ def _cmd_ramp(args: argparse.Namespace) -> int:
                     ctx, client, shape_name, shape_spec, schedule, specs, rate
                 )
                 cell["rate"] = rate
-                # p50 drift is a degradation flag, not a ramp hard stop (spec 6.2),
-                # so auto-stop is evaluated on p99/goodput/error alone.
-                reason = auto_stop_check(cell, thresholds)
-                cell["passed"] = reason is None
-                if reason is not None:
-                    cell["auto_stop_reason"] = reason
-                    state["auto_stop_reason"] = reason
+                hard_reason = auto_stop_check(cell, thresholds)
+                cell["passed"] = _knee_passed(
+                    cell, hard_reason, shape_spec, ctx.profile, state["baseline"]
+                )
+                if hard_reason is not None:
+                    cell["auto_stop_reason"] = hard_reason
+                    state["auto_stop_reason"] = hard_reason
                 steps.append(cell)
                 state["cells"].append(cell)
-                if reason is not None:
+                if hard_reason is not None:
                     break
             state["knee"] = knee_bracket(steps)
         finally:
@@ -1004,8 +1253,14 @@ def _cmd_storm(args: argparse.Namespace) -> int:
         client = _make_client(ctx, args)
         try:
             specs = _reindex(
-                _apply_timeout(
-                    gen_requests(ctx.profile, ctx.seed, len(schedule), shape=shape_name),
+                _apply_request_flags(
+                    gen_requests(
+                        ctx.profile,
+                        ctx.seed,
+                        len(schedule),
+                        shape=shape_name,
+                        calibration=ctx.calibration,
+                    ),
                     args,
                 ),
                 1,
@@ -1035,17 +1290,26 @@ def _cmd_storm(args: argparse.Namespace) -> int:
 
 
 def _mixed_specs(
-    ctx: _RunContext, args: argparse.Namespace, entries: list[tuple[float, str]]
+    ctx: _RunContext,
+    args: argparse.Namespace,
+    entries: list[tuple[float, str]],
+    start_id: int = 1,
 ) -> list[RequestSpec]:
     indices_by_shape: dict[str, list[int]] = {}
     for index, (_, shape) in enumerate(entries):
         indices_by_shape.setdefault(shape, []).append(index)
     specs: list[RequestSpec] = []
     for order, (shape, indices) in enumerate(sorted(indices_by_shape.items())):
-        generated = gen_requests(ctx.profile, ctx.seed + order, len(indices), shape=shape)
+        generated = gen_requests(
+            ctx.profile,
+            ctx.seed + order,
+            len(indices),
+            shape=shape,
+            calibration=ctx.calibration,
+        )
         for index, spec in zip(indices, generated):
-            specs.append(_reindex_spec(spec, f"r-{index + 1:06d}"))
-    return _apply_timeout(specs, args)
+            specs.append(_reindex_spec(spec, f"r-{start_id + index:06d}"))
+    return _apply_request_flags(specs, args)
 
 
 async def _mixed_cells(
@@ -1055,8 +1319,11 @@ async def _mixed_cells(
     entries: list[tuple[float, str]],
     rate_a: float,
     max_inflight: int = 64,
+    *,
+    heavy_every_s: float | None = None,
+    start_id: int = 1,
 ) -> tuple[list[dict], list[RequestResult]]:
-    specs = _mixed_specs(ctx, args, entries)
+    specs = _mixed_specs(ctx, args, entries, start_id=start_id)
     shapes = sorted({spec.shape for spec in specs})
     for shape_name in shapes:
         await asyncio.to_thread(
@@ -1097,14 +1364,22 @@ async def _mixed_cells(
     for shape_name, cell_run in zip(run_shapes, runs):
         shape_spec = _shape_spec(ctx, shape_name)
         shape_specs = [spec for spec in specs if spec.shape == shape_name]
-        outcomes, rows = _evaluate(ctx, shape_spec, 0, shape_specs, cell_run)
+        offered = (
+            rate_a
+            if shape_name == "A"
+            else (1.0 / heavy_every_s if heavy_every_s and heavy_every_s > 0 else None)
+        )
+        outcomes, rows = _evaluate(
+            ctx, shape_spec, 0, shape_specs, cell_run, rate=offered
+        )
         for row in rows:
             append_jsonl(ctx.run_dir / "requests.jsonl", row)
         cell = summarize_cell(
-            cell_run.results, outcomes, shape_spec, cell_run.wall_s, rate_a
+            cell_run.results, outcomes, shape_spec, cell_run.wall_s, offered
         )
         cell["kind"] = "mixed"
         cell["flags"]["client_overloaded"] = bool(cell_run.flags.get("client_overloaded"))
+        cell["flags"]["gpu_contended"] = _gpu_contended_flag(ctx)
         cells.append(cell)
         merged.extend(cell_run.results)
     return cells, merged
@@ -1121,15 +1396,41 @@ def _cmd_mixed(args: argparse.Namespace) -> int:
     )
     rate_a = args.rates[0] if args.rates else 1.0
     duration = args.duration if args.duration is not None else 60.0
-    _shape_spec(ctx, "A")
+    a_spec = _shape_spec(ctx, "A")
     _shape_spec(ctx, heavy_shape)
     entries = mixed_schedule(rate_a, heavy_shape, heavy_every, duration, ctx.seed)
-    state: dict = {}
+    state: dict = {"baseline": None, "cells": [], "hol_interference_ratio": None}
 
     async def work() -> None:
         client = _make_client(ctx, args)
         try:
-            state["cells"], _ = await _mixed_cells(ctx, args, client, entries, rate_a)
+            baseline, next_id = await _ramp_baseline(
+                ctx, args, client, "A", a_spec, 1
+            )
+            state["baseline"] = baseline
+            cells, _ = await _mixed_cells(
+                ctx,
+                args,
+                client,
+                entries,
+                rate_a,
+                heavy_every_s=heavy_every,
+                start_id=next_id,
+            )
+            state["cells"] = cells
+            mixed_a = next((c for c in cells if c.get("shape") == "A"), None)
+            base_p95 = (
+                ((baseline or {}).get("percentiles") or {})
+                .get("e2e_ms", {})
+                .get("p95")
+            )
+            mixed_p95 = (
+                ((mixed_a or {}).get("percentiles") or {})
+                .get("e2e_ms", {})
+                .get("p95")
+            )
+            if base_p95 and base_p95 > 0 and mixed_p95 is not None:
+                state["hol_interference_ratio"] = mixed_p95 / base_p95
         finally:
             await client.close()
 
@@ -1141,6 +1442,8 @@ def _cmd_mixed(args: argparse.Namespace) -> int:
             "heavy_shape": heavy_shape,
             "heavy_every_s": heavy_every,
             "duration_s": duration,
+            "baseline": state["baseline"],
+            "hol_interference_ratio": state["hol_interference_ratio"],
         },
         "cells": state["cells"],
     }
@@ -1216,7 +1519,13 @@ def _cmd_soak(args: argparse.Namespace) -> int:
         client = _make_client(ctx, args)
         try:
             cells, merged = await _mixed_cells(
-                ctx, args, client, entries, rate_a, max_inflight
+                ctx,
+                args,
+                client,
+                entries,
+                rate_a,
+                max_inflight,
+                heavy_every_s=heavy_every,
             )
         finally:
             await client.close()
@@ -1245,6 +1554,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     ctx = _prepare_run(args, "calibrate")
     measured: dict[str, int] = {}
     samples: list[float] = []
+    tier_bases: dict[str, tuple[str, int]] = {}
     n_filler = 20
 
     async def work() -> None:
@@ -1254,15 +1564,40 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                 instructions = "\n".join(
                     INSTRUCTION_BANK.get(tier_name, INSTRUCTION_BANK["default"])
                 )
-                filler = " ".join(FILLER_SENTENCES[:n_filler])
+                filler = " ".join(
+                    FILLER_SENTENCES[i % len(FILLER_SENTENCES)] for i in range(n_filler)
+                )
                 tokens_base = await _probe_prompt_tokens(
                     client, f"calib-base-{order}", instructions, args
                 )
                 tokens_full = await _probe_prompt_tokens(
                     client, f"calib-full-{order}", f"{instructions}\n\n{filler}", args
                 )
+                tier_bases[tier_name] = (instructions, tokens_base)
                 measured[tier_name] = tokens_full
                 samples.append((tokens_full - tokens_base) / n_filler)
+
+            positive = [value for value in samples if value > 0]
+            if positive:
+                tokens_per_sentence = sum(positive) / len(positive)
+                for order, tier_name in enumerate(sorted(ctx.profile.tiers)):
+                    tier = ctx.profile.tiers[tier_name]
+                    instructions, tokens_base = tier_bases[tier_name]
+                    target_filler = max(
+                        0, round((tier.target_tokens - tokens_base) / tokens_per_sentence)
+                    )
+                    verify_text = (
+                        f"{instructions}\n\n"
+                        + " ".join(
+                            FILLER_SENTENCES[i % len(FILLER_SENTENCES)]
+                            for i in range(target_filler)
+                        )
+                        if target_filler > 0
+                        else instructions
+                    )
+                    measured[tier_name] = await _probe_prompt_tokens(
+                        client, f"calib-verify-{order}", verify_text, args
+                    )
         finally:
             await client.close()
 
@@ -1312,7 +1647,7 @@ async def _probe_prompt_tokens(
         repetition_penalty=1.0,
         reasoning_effort=None,
         schema_key=None,
-        stream=True,
+        stream=not getattr(args, "no_stream", False),
         timeout_s=args.timeout if args.timeout is not None else 30.0,
     )
     payload = PreparedPayload(image_uris=[], video_uri=None, n_images=0)
@@ -1433,18 +1768,23 @@ def _cmd_mock_server(args: argparse.Namespace) -> int:
     script = _load_mock_script(args.script)
     server = create_server(port=args.port, script=script, metrics_adapter=None)
     port = server.server_address[1]
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-    )
-    thread.start()
-    try:
-        if args.self_test:
+    if args.self_test:
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        thread.start()
+        try:
             return asyncio.run(_mock_self_test(port))
+        finally:
+            server.shutdown()
+            server.server_close()
+    try:
         print(f"mock server listening on http://127.0.0.1:{port}/v1", file=sys.stderr)
         server.serve_forever(poll_interval=0.05)
         return 0
+    except KeyboardInterrupt:
+        return 0
     finally:
-        server.shutdown()
         server.server_close()
 
 

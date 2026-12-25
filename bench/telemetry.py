@@ -8,8 +8,11 @@ import subprocess
 import time
 from pathlib import Path
 
+import httpx
 import psutil
 import pynvml
+
+from bench.adapters import parse_metrics
 
 _SMI_QUERY = (
     "utilization.gpu,memory.used,memory.total,"
@@ -128,6 +131,23 @@ class HostSampler:
             "ram_total_mb": memory.total / 1_048_576,
             "cpu_percent": psutil.cpu_percent(interval=None),
         }
+
+
+class EngineMetricsSampler:
+    def __init__(self, metrics_url: str, adapter: str) -> None:
+        self.metrics_url = metrics_url
+        self.adapter = adapter
+
+    def sample(self) -> dict:
+        if not self.metrics_url or self.adapter == "none":
+            return {}
+        try:
+            response = httpx.get(self.metrics_url, timeout=1.0)
+        except httpx.HTTPError:
+            return {}
+        if response.status_code != 200:
+            return {}
+        return parse_metrics(self.adapter, response.text)
 
 
 def quiet_gpu_check(sampler: GpuSampler, seconds: float = 2.0) -> dict:

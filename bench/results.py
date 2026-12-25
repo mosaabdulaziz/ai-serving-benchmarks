@@ -117,9 +117,12 @@ def summarize_cell(
 
     n_sla_met = sum(1 for outcome in outcomes if outcome.valid and outcome.sla_met)
     goodput = n_sla_met / wall_s if wall_s > 0 else 0.0
-    goodput_ratio = (
-        goodput / (n_total / wall_s) if wall_s > 0 and n_total > 0 else 0.0
-    )
+    if offered_lambda is not None and offered_lambda > 0:
+        goodput_ratio = goodput / offered_lambda
+    else:
+        goodput_ratio = (
+            goodput / (n_total / wall_s) if wall_s > 0 and n_total > 0 else 0.0
+        )
 
     timeout_count = error_counts.get("timeout", 0)
     censored_timeouts = sum(
@@ -128,6 +131,29 @@ def summarize_cell(
         if result.censored or _error_class(result, outcome) == "timeout"
     )
     valid_results = [result for result, outcome in pairs if outcome.valid]
+    total_output_tokens = sum(
+        int((r.usage or {}).get("completion_tokens") or 0) for r in valid_results
+    )
+    total_prompt_tokens = sum(
+        int((r.usage or {}).get("prompt_tokens") or 0) for r in valid_results
+    )
+    total_images = sum(r.n_images for r in valid_results)
+    itl_summary = {
+        "p95_ms": max(
+            (float((r.itl or {}).get("p95", 0.0)) * 1000.0 for r in valid_results),
+            default=0.0,
+        ),
+        "max_stall_ms": max(
+            (float((r.itl or {}).get("max", 0.0)) * 1000.0 for r in valid_results),
+            default=0.0,
+        ),
+        "stalls_gt_500ms": sum(
+            int((r.itl or {}).get("gt_500ms", 0)) for r in valid_results
+        ),
+        "stalls_gt_1s": sum(
+            int((r.itl or {}).get("gt_1s", 0)) for r in valid_results
+        ),
+    }
 
     return {
         "shape": shape.name,
@@ -137,10 +163,16 @@ def summarize_cell(
         "n_valid": n_valid,
         "error_rate": (n_total - n_valid) / n_total if n_total > 0 else 0.0,
         "timeout_rate": timeout_count / n_total if n_total > 0 else 0.0,
+        "throughput_rps": n_total / wall_s if wall_s > 0 else 0.0,
+        "valid_rps": n_valid / wall_s if wall_s > 0 else 0.0,
+        "output_tps": total_output_tokens / wall_s if wall_s > 0 else 0.0,
+        "prefill_tps": total_prompt_tokens / wall_s if wall_s > 0 else 0.0,
+        "images_per_s": total_images / wall_s if wall_s > 0 else 0.0,
         "goodput": goodput,
         "goodput_ratio": goodput_ratio,
         "percentiles": _percentile_table(valid_results),
         "percentiles_censored": _percentile_table(results),
+        "itl": itl_summary,
         "error_counts": error_counts,
         "flags": {
             "gpu_contended": False,

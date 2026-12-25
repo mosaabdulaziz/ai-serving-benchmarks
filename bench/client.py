@@ -1,6 +1,7 @@
 """Async OpenAI-compatible SSE client with per-chunk timing."""
 
 import json
+import re
 import time
 
 import httpx
@@ -8,6 +9,7 @@ import httpx
 from bench.types import PreparedPayload, RequestResult, RequestSpec
 
 _MAX_TEXT_EXCERPT = 4096
+_FRAME_RANGE_RE = re.compile(r"frames\s+(\d+)-(\d+)")
 
 
 def _is_done(line: str) -> bool:
@@ -36,14 +38,25 @@ def parse_sse_chunk(line: str) -> dict | None:
     return chunk if isinstance(chunk, dict) else None
 
 
-def compute_itl(timeline: list[tuple[float, int, int]]) -> dict:
+def compute_itl(
+    timeline: list[tuple[float, int, int]],
+    completion_tokens: int | None = None,
+) -> dict:
     token_entries = [entry for entry in timeline if entry[1] + entry[2] > 0]
+    total_chars = sum(entry[1] + entry[2] for entry in token_entries)
     gaps: list[float] = []
     normalized: list[float] = []
     for previous, current in zip(token_entries, token_entries[1:]):
         gap = current[0] - previous[0]
         gaps.append(gap)
-        normalized.append(gap / max(1, current[1] + current[2]))
+        if completion_tokens is not None and completion_tokens > 0 and total_chars > 0:
+            est_tokens = max(
+                1.0,
+                completion_tokens * (current[1] + current[2]) / total_chars,
+            )
+            normalized.append(gap / est_tokens)
+        else:
+            normalized.append(gap)
     if not gaps:
         return {
             "p50": 0.0,
@@ -82,6 +95,7 @@ def assemble_result(
     censored = error_class == "timeout"
     if censored:
         t_end = min(t_end, t_send + timeout_s)
+    completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
     return RequestResult(
         request_id=spec.request_id,
         shape=spec.shape,
@@ -99,11 +113,39 @@ def assemble_result(
         http_status=http_status,
         error_class=error_class,
         text_excerpt=text[:_MAX_TEXT_EXCERPT],
-        itl=compute_itl(timeline),
+        itl=compute_itl(timeline, completion_tokens=completion_tokens),
         n_images=len(spec.image_slots),
         prep_ms=0.0,
         censored=censored,
     )
+
+
+def _interleave_headers_and_images(
+    headers: list[str], image_uris: list[str]
+) -> list[dict]:
+    content: list[dict] = []
+    parsed_ranges = [_FRAME_RANGE_RE.search(header) for header in headers]
+    if all(match is not None for match in parsed_ranges):
+        for header, match in zip(headers, parsed_ranges):
+            assert match is not None
+            start = int(match.group(1))
+            end = int(match.group(2))
+            content.append({"type": "text", "text": header})
+            for uri in image_uris[start : end + 1]:
+                content.append({"type": "image_url", "image_url": {"url": uri}})
+        return content
+
+    n_headers = len(headers)
+    n_images = len(image_uris)
+    base, extra = divmod(n_images, n_headers)
+    cursor = 0
+    for index, header in enumerate(headers):
+        count = base + (1 if index < extra else 0)
+        content.append({"type": "text", "text": header})
+        for uri in image_uris[cursor : cursor + count]:
+            content.append({"type": "image_url", "image_url": {"url": uri}})
+        cursor += count
+    return content
 
 
 def _build_messages(
@@ -115,14 +157,18 @@ def _build_messages(
         user_blocks = spec.text_blocks[1:]
     else:
         user_blocks = spec.text_blocks
-    content: list[dict] = [{"type": "text", "text": block} for block in user_blocks]
-    if payload.video_uri is not None:
-        content.append({"type": "video_url", "video_url": {"url": payload.video_uri}})
+    if len(user_blocks) > 1 and payload.video_uri is None and payload.image_uris:
+        content = _interleave_headers_and_images(user_blocks[:-1], payload.image_uris)
+        content.append({"type": "text", "text": user_blocks[-1]})
     else:
-        content.extend(
-            {"type": "image_url", "image_url": {"url": uri}}
-            for uri in payload.image_uris
-        )
+        content = [{"type": "text", "text": block} for block in user_blocks]
+        if payload.video_uri is not None:
+            content.append({"type": "video_url", "video_url": {"url": payload.video_uri}})
+        else:
+            content.extend(
+                {"type": "image_url", "image_url": {"url": uri}}
+                for uri in payload.image_uris
+            )
     messages.append({"role": "user", "content": content})
     return messages
 
@@ -137,6 +183,7 @@ class StreamClient:
         timeout_s: float = 30.0,
         model: str = "default",
         schemas: dict | None = None,
+        extra_body: bool = True,
     ):
         self.base_url = base_url
         self.api_key = api_key
@@ -145,6 +192,7 @@ class StreamClient:
         self.timeout_s = timeout_s
         self.model = model
         self.schemas = schemas
+        self.extra_body = extra_body
         self._endpoint = f"{base_url.rstrip('/')}/chat/completions"
         self._http = httpx.AsyncClient(
             timeout=timeout_s,
@@ -168,18 +216,19 @@ class StreamClient:
         body = {
             "model": self.model,
             "messages": _build_messages(spec, payload),
-            "stream": True,
+            "stream": spec.stream,
             "max_tokens": spec.max_tokens,
             "temperature": spec.temperature,
             "top_p": spec.top_p,
         }
-        if spec.top_k is not None:
-            body["top_k"] = spec.top_k
-        if spec.repetition_penalty is not None:
-            body["repetition_penalty"] = spec.repetition_penalty
-        if spec.reasoning_effort is not None:
-            body["reasoning_effort"] = spec.reasoning_effort
-        if self.stream_usage:
+        if self.extra_body:
+            if spec.top_k is not None:
+                body["top_k"] = spec.top_k
+            if spec.repetition_penalty is not None:
+                body["repetition_penalty"] = spec.repetition_penalty
+            if spec.reasoning_effort is not None:
+                body["reasoning_effort"] = spec.reasoning_effort
+        if spec.stream and self.stream_usage:
             body["stream_options"] = {"include_usage": True}
         response_format = self._response_format(spec)
         if response_format is not None:
@@ -235,19 +284,52 @@ class StreamClient:
         t_send = time.monotonic()
         t_end = t_send
         try:
-            async with self._http.stream(
-                "POST",
-                self._endpoint,
-                json=self._build_body(spec, payload),
-                timeout=request_timeout,
-            ) as response:
+            if spec.stream:
+                async with self._http.stream(
+                    "POST",
+                    self._endpoint,
+                    json=self._build_body(spec, payload),
+                    timeout=request_timeout,
+                ) as response:
+                    http_status = response.status_code
+                    if response.status_code == 200:
+                        usage, finish_reason = await self._consume_stream(
+                            response, timeline, text_parts
+                        )
+                        if not timeline:
+                            error_class = "empty"
+                    else:
+                        error_class = "http"
+                    t_end = time.monotonic()
+            else:
+                response = await self._http.post(
+                    self._endpoint,
+                    json=self._build_body(spec, payload),
+                    timeout=request_timeout,
+                )
                 http_status = response.status_code
                 if response.status_code == 200:
-                    usage, finish_reason = await self._consume_stream(
-                        response, timeline, text_parts
-                    )
-                    if not timeline:
-                        error_class = "empty"
+                    try:
+                        data = response.json()
+                    except json.JSONDecodeError:
+                        error_class = "parse"
+                    else:
+                        if not isinstance(data, dict):
+                            error_class = "parse"
+                        else:
+                            raw_usage = data.get("usage")
+                            if isinstance(raw_usage, dict):
+                                usage = raw_usage
+                            choices = data.get("choices") or []
+                            if choices:
+                                choice = choices[0]
+                                finish_reason = choice.get("finish_reason")
+                                message = choice.get("message") or {}
+                                content = message.get("content") or ""
+                                if content:
+                                    text_parts.append(content)
+                            if not text_parts:
+                                error_class = "empty"
                 else:
                     error_class = "http"
                 t_end = time.monotonic()

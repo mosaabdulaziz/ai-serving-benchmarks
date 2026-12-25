@@ -151,6 +151,15 @@ def static_prefix(tier_name: str, tier: PromptTier) -> str:
     return _build_prefix(tier_name, _heuristic_filler_count(tier.target_tokens))
 
 
+def static_prefix_calibrated(
+    tier_name: str, tier: PromptTier, calibration: Calibration | None
+) -> str:
+    if calibration is None or calibration.tokens_per_filler_sentence <= 0:
+        return static_prefix(tier_name, tier)
+    n_filler = math.ceil(tier.target_tokens / calibration.tokens_per_filler_sentence)
+    return _build_prefix(tier_name, n_filler)
+
+
 def dynamic_suffix(scenario: dict, camera: str, clock: str) -> str:
     detections = ", ".join(str(item) for item in scenario["detections"])
     lines = [

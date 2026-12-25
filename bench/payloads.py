@@ -268,6 +268,7 @@ class _ShapeState:
     def __init__(self, spec: ShapeSpec, capacity: int):
         self.spec = spec
         self.capacity = capacity
+        self.mode: str = "full"
         self.cond = threading.Condition()
         self.prepared: dict[str, PreparedPayload] = {}
         self.pending: deque[str] = deque()
@@ -344,12 +345,16 @@ class PayloadPool:
     def _produce(self, shape: str, state: _ShapeState) -> None:
         while True:
             with state.cond:
-                deadline = time.monotonic() + _PRODUCER_IDLE_S
-                while not state.pending and time.monotonic() < deadline:
-                    state.cond.wait(timeout=deadline - time.monotonic())
+                while state.pending and len(state.prepared) >= state.capacity:
+                    state.cond.wait()
                 if not state.pending:
-                    state.thread = None
-                    return
+                    deadline = time.monotonic() + _PRODUCER_IDLE_S
+                    while not state.pending and time.monotonic() < deadline:
+                        state.cond.wait(timeout=deadline - time.monotonic())
+                    if not state.pending:
+                        state.thread = None
+                        return
+                    continue
                 request_id = state.pending.popleft()
                 state.queued.discard(request_id)
                 state.cond.notify_all()
@@ -381,6 +386,7 @@ class PayloadPool:
         with state.cond:
             if state.error is not None:
                 raise RuntimeError(f"payload producer failed for shape {shape}") from state.error
+            state.mode = mode
             if mode == "full":
                 for request_id in request_ids:
                     if request_id in state.prepared or request_id in state.queued:
@@ -393,13 +399,9 @@ class PayloadPool:
             for request_id in request_ids:
                 if request_id in state.prepared or request_id in state.queued:
                     continue
-                while len(state.pending) >= state.capacity and state.error is None:
-                    state.cond.wait()
-                if state.error is not None:
-                    raise RuntimeError(f"payload producer failed for shape {shape}") from state.error
                 state.pending.append(request_id)
                 state.queued.add(request_id)
-            if state.thread is None:
+            if state.thread is None and state.pending:
                 state.thread = threading.Thread(
                     target=self._produce,
                     args=(shape, state),
@@ -420,6 +422,10 @@ class PayloadPool:
                     raise KeyError(f"payload not prepared: {shape}/{request_id}")
                 state.cond.wait()
             if request_id in state.prepared:
+                if state.mode == "lookahead":
+                    payload = state.prepared.pop(request_id)
+                    state.cond.notify_all()
+                    return payload
                 return state.prepared[request_id]
             raise RuntimeError(f"payload producer failed for shape {shape}") from state.error
 
